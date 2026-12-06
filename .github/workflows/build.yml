@@ -33,13 +33,18 @@ jobs:
       - name: Verify plugin JAR
         shell: bash
         run: |
+          set -euo pipefail
           shopt -s nullglob
           jars=(target/ClasherBid-*.jar)
           if (( ${#jars[@]} == 0 )); then
             echo "No ClasherBid JAR was produced."
             exit 1
           fi
-          printf 'Built artifact: %s\\n' "${jars[@]}"
+          jar_file="${jars[0]}"
+          jar tf "$jar_file" | grep -Fxq 'plugin.yml'
+          jar tf "$jar_file" | grep -Fxq 'network/clasherbid/ClasherBidPlugin.class'
+          unzip -p "$jar_file" plugin.yml | grep -Fq 'main: network.clasherbid.ClasherBidPlugin'
+          printf 'Built artifact: %s\n' "${jars[@]}"
 
       - name: Upload plugin artifact
         uses: actions/upload-artifact@v4
