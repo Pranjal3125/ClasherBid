@@ -123,7 +123,7 @@ public final class FormatUtil {
      */
     public static String escapeMiniMessage(String raw) {
         if (raw == null || raw.isEmpty()) return "";
-        return MiniMessage.miniMessage().escapeTags(raw);
+        return MiniMessage.miniMessage().escapeTags(raw.replace("\\", "\\\\"));
     }
 
     /**

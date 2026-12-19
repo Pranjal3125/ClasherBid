@@ -89,6 +89,22 @@ final class FormatUtilTest {
         assertEquals("Item: " + malicious, plain);
     }
 
+    @Test
+    void escapeMiniMessageEscapesBackslashesBeforeClosingTags() {
+        assertEquals("Sword\\\\", FormatUtil.escapeMiniMessage("Sword\\"));
+        assertEquals("\\<red>Evil\\</red>\\\\", FormatUtil.escapeMiniMessage("<red>Evil</red>\\"));
+        assertEquals("a\\\\\\\\b\\\\", FormatUtil.escapeMiniMessage("a\\\\b\\"));
+
+        for (String raw : new String[]{"Sword\\", "<red>Evil</red>\\", "a\\\\b\\"}) {
+            String escaped = FormatUtil.escapeMiniMessage(raw);
+            Component whiteParsed = MiniMessage.miniMessage().deserialize("<white>" + escaped + "</white>");
+            assertEquals(raw, PlainTextComponentSerializer.plainText().serialize(whiteParsed));
+
+            Component grayParsed = MiniMessage.miniMessage().deserialize("<gray>Item: " + escaped + "</gray>");
+            assertEquals("Item: " + raw, PlainTextComponentSerializer.plainText().serialize(grayParsed));
+        }
+    }
+
     @ParameterizedTest
     @CsvSource({
             "100.0, 0.01, true",
