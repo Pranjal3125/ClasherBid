@@ -46,7 +46,7 @@ A modern Paper 26.2 plugin for live single-item auctions with Vault economy escr
   - Configurable deadline extensions when bids arrive near auction end, optional extension broadcasts, and configurable countdown reminders (`60s`, `30s`, `10s`, `5s`).
 - **In-GUI Claims & History**:
   - Automatic item delivery on win and on player join, plus `/bid claim` and a one-click **Claim Pending Items** button inside `/bid` (no relogging required, and never registers `/claim`).
-  - Built-in **Auction History** GUI (`/bid history`) and chat history (`/clasherbid history`).
+  - Built-in paginated **Auction History** GUI (`/bid history`) and chat history (`/clasherbid history`).
 - **Full MiniMessage Localization & Live Reload**:
   - Customize every prefix, broadcast, and player message in `messages.yml` using Adventure MiniMessage tags, and reload live with `/clasherbid reload`.
 - **Crash-Safe Architecture**:
@@ -86,7 +86,7 @@ All player commands require `clasherbid.bid` (granted to everyone by default). `
 | `/bid` | Open the live auction GUI. |
 | `/bid <amount>` | Open the bid confirmation GUI directly for `<amount>` (supports `1500`, `1,500`, `2.5k`, `1m`). |
 | `/bid claim` | Claim any pending won or returned auction items immediately. |
-| `/bid history` | Open the recent auction history GUI (or print in console). |
+| `/bid history` | Open the paginated auction history GUI (or print in console). |
 | `/bid status` | Show a quick summary of the active auction in chat. |
 | `/bid help` | Show player command usage. |
 
@@ -98,19 +98,19 @@ All commands below require `clasherbid.admin` (default: operators). `/cbid` is a
 |---|---|
 | `/clasherbid` or `/clasherbid help` | Show admin command help. |
 | `/clasherbid start <minutes> <starting-price>` | Start an auction using the item in the admin's main hand (duration: 1–120 minutes; supports `500`, `2.5k`, etc.). |
-| `/clasherbid cancel` | Freeze the active auction for manual reconciliation (does not auto-refund or return the item). |
+| `/clasherbid cancel` | Cancel the active auction, refund the highest bidder (or queue the refund in `ledger.yml` if Vault deposit fails), return the item to the seller (delivering immediately if online and alive, or queuing for claim), and record `Cancelled` in history. Only freezes in `CANCEL_PENDING` if an intermediate persistence step fails. |
 | `/clasherbid status` | Show active auction, seller, escrow, review state, and pending ledger alert counts. |
 | `/clasherbid history` | Show the latest 25 recorded auctions. |
 | `/clasherbid reload` | Live-reload `config.yml` and `messages.yml` without disturbing active auctions or `ledger.yml`. |
 | `/clasherbid recover <player>` | Retry an eligible recorded refund. |
-| `/clasherbid retry` | Retry settlement after updating `payout-player` and running `/clasherbid reload`. |
+| `/clasherbid retry` | Retry settlement for `PAYOUT_ACCOUNT_INVALID` (after updating `payout-player` and running `/clasherbid reload`) or `PAYOUT_FAILED` (after an economy outage). |
 | `/clasherbid settlement` | Inspect a frozen settlement. |
 | `/clasherbid settlement paid` | Confirm payout already happened; finalizes item delivery without paying again. |
-| `/clasherbid settlement unpaid` | Confirm payout did not happen; records required recovery liability and queues the seller's item. |
+| `/clasherbid settlement unpaid` | Confirm payout did not happen (or finalize an interrupted `CANCEL_PENDING` cancellation); records required recovery liability and queues the seller's item. |
 | `/clasherbid bid-review <paid\|unpaid>` | Resolve an interrupted bid after checking the bidder's balance. |
 | `/clasherbid refund-review <player> <paid\|unpaid>` | Resolve an uncertain refund after checking the recipient's balance. |
 | `/clasherbid claim-review <player> <delivered\|undelivered>` | Resolve an interrupted item claim after checking the player's inventory. |
-| `/clasherbid start-review <item-removed\|item-still-held>` | Resolve an interrupted start after checking the admin's inventory. |
+| `/clasherbid start-review <removed\|held>` | Resolve an interrupted start after checking the admin's inventory (also accepts `item-removed` / `item-still-held`). |
 
 **Command compatibility:** ClasherBid intentionally does **not** register `/claim`. GriefPrevention's `/claim` command remains completely untouched.
 
@@ -138,6 +138,8 @@ All commands below require `clasherbid.admin` (default: operators). `/cbid` is a
 
 ```yaml
 minimum-increment: 100.0
+max-bid-amount: 1000000000000.0
+minimum-bid-precision: 0.01
 bid-cooldown-seconds: 2
 allow-self-outbid: false
 custom-bid-timeout-seconds: 30
@@ -152,6 +154,7 @@ anti-sniping:
   trigger-seconds: 15
   extend-seconds: 30
   broadcast: true
+  max-extensions: 20
 
 countdown-alerts:
   enabled: true
@@ -160,6 +163,10 @@ countdown-alerts:
     - 30
     - 10
     - 5
+
+payout-retry:
+  max-attempts: 5
+  delay-seconds: 60
 
 sounds:
   enabled: true
@@ -170,16 +177,21 @@ payout-player: ""
 | Setting | Meaning |
 |---|---|
 | `minimum-increment` | Minimum increase after the first accepted bid. Default: `100.0`. |
-| `bid-cooldown-seconds` | Per-auction accepted-bid cooldown (0–3600). Default: `2`. |
+| `max-bid-amount` | Maximum allowed bid or opening price (clamped `1.0`–`10000000000000.0` / `1e13`). Default: `1000000000000.0`. |
+| `minimum-bid-precision` | Minimum currency step precision for bids and opening prices (clamped `0.0`–`1.0`; `0.0` disables). Default: `0.01`. |
+| `bid-cooldown-seconds` | Per-auction accepted-bid cooldown (`0`–`3600`). Default: `2`. |
 | `allow-self-outbid` | Allow the current highest bidder to bid again. Default: `false`. |
-| `custom-bid-timeout-seconds` | Chat input timeout for custom bids (5–120). Default: `30`. |
+| `custom-bid-timeout-seconds` | Chat input timeout for custom bids (`5`–`120`). Default: `30`. |
 | `quick-bid-increments` | Up to 3 positive quick-bid increments shown in `/bid`. |
 | `anti-sniping.enabled` | Enable/disable deadline extension near auction end. |
-| `anti-sniping.trigger-seconds` | Extend when a bid arrives within this many seconds of the deadline (0–3600). Default: `15`. |
-| `anti-sniping.extend-seconds` | Seconds added to the deadline (0–3600). Default: `30`. |
+| `anti-sniping.trigger-seconds` | Extend when a bid arrives within this many seconds of the deadline (`0`–`3600`). Default: `15`. |
+| `anti-sniping.extend-seconds` | Seconds added to the deadline (`0`–`3600`). Default: `30`. |
 | `anti-sniping.broadcast` | Broadcast a notice when anti-sniping extends the deadline. |
+| `anti-sniping.max-extensions` | Maximum anti-sniping extensions per auction (clamped `0`–`1000`; `0` = unlimited). Default: `20`. |
 | `countdown-alerts.enabled` | Broadcast remaining-time reminders near auction end. |
 | `countdown-alerts.seconds` | Thresholds (in seconds) at which countdown reminders are broadcast. |
+| `payout-retry.max-attempts` | Maximum automatic payout retry attempts when Vault deposit fails (clamped `1`–`100`). Default: `5`. |
+| `payout-retry.delay-seconds` | Delay in seconds between automatic payout retries (clamped `5`–`3600`). Default: `60`. |
 | `sounds.enabled` | Play UI, bid, outbid, claim, and win sound effects. |
 | `payout-player` | Optional existing player account to receive seller proceeds. Blank pays the auction seller. |
 
@@ -214,11 +226,13 @@ Vault economy transactions and YAML persistence cannot participate in a single a
 **Before using any `paid` / `unpaid` / `delivered` / `undelivered` review command, verify the real player balance and inventory.** The first settlement decision is persisted and locks recovery to that decision.
 
 - `BID_PENDING`: check the bidder's balance before running `/clasherbid bid-review paid|unpaid`. If `BID_PENDING_ACCEPTED`, only `paid` clears the marker.
+- `CANCEL_PENDING`: if `/clasherbid cancel` is interrupted by an intermediate persistence failure, run `/clasherbid settlement unpaid` to complete refund queueing, seller item return, and history recording.
+- `PAYOUT_RETRY` / `PAYOUT_FAILED`: failed Vault payouts automatically schedule up to `payout-retry.max-attempts` retries every `payout-retry.delay-seconds` seconds (`PAYOUT_RETRY`), then freeze as `PAYOUT_FAILED` for `/clasherbid retry` or `/clasherbid settlement paid|unpaid`.
 - Settlement review: inspect `/clasherbid settlement` and verify seller payout, Vault balance, and item delivery before choosing `paid` or `unpaid`.
-- Invalid payout account: update `payout-player` in `config.yml`, run `/clasherbid reload`, then run `/clasherbid retry`.
+- Invalid payout account (`PAYOUT_ACCOUNT_INVALID`): update `payout-player` in `config.yml`, run `/clasherbid reload`, then run `/clasherbid retry` (or `/clasherbid settlement unpaid`).
 - Refund review: verify the recipient's balance before running `/clasherbid refund-review <player> paid|unpaid`.
-- Claim review: inspect the player's inventory before running `/clasherbid claim-review <player> delivered|undelivered`.
-- Start review: check whether the admin still holds the item before choosing `item-removed` or `item-still-held`.
+- Claim review: inspect the player's inventory before running `/clasherbid claim-review <player> delivered|undelivered` (corrupt claim records require `delivered`).
+- Start review: check whether the admin still holds the item before choosing `removed` or `held` (`item-removed` and `item-still-held` are also accepted).
 - `AUCTION_DATA_CORRUPT`: command-based settlement is intentionally blocked. Preserve the original file and recover from a backup after reconciling balances and item ownership.
 
 ## Staging Checklist

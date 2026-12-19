@@ -2,6 +2,7 @@ package network.clasherbid.util;
 
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.format.TextDecoration;
+import net.kyori.adventure.text.minimessage.MiniMessage;
 import net.kyori.adventure.text.serializer.plain.PlainTextComponentSerializer;
 import org.bukkit.Material;
 import org.bukkit.inventory.ItemStack;
@@ -115,5 +116,30 @@ public final class FormatUtil {
      */
     public static Component noItalic(Component component) {
         return component.decorationIfAbsent(TextDecoration.ITALIC, TextDecoration.State.FALSE);
+    }
+
+    /**
+     * Escapes MiniMessage tag syntax in untrusted dynamic text (e.g. player-renamed items).
+     */
+    public static String escapeMiniMessage(String raw) {
+        if (raw == null || raw.isEmpty()) return "";
+        return MiniMessage.miniMessage().escapeTags(raw);
+    }
+
+    /**
+     * Validates that a positive finite monetary amount aligns with the configured minimum currency step.
+     * When {@code minStep} is {@code 0.0}, any positive finite amount is accepted.
+     */
+    public static boolean isValidPrecision(double amount, double minStep) {
+        if (!Double.isFinite(amount) || amount <= 0.0) return false;
+        if (!Double.isFinite(minStep) || minStep < 0.0) return false;
+        if (minStep == 0.0) return true;
+        double units = amount / minStep;
+        if (!Double.isFinite(units)) return false;
+        double nearest = Math.rint(units);
+        if (!Double.isFinite(nearest) || nearest < 1.0) return false;
+        double reconstructed = nearest * minStep;
+        double tolerance = Math.max(minStep * 1e-7, Math.min(minStep * 0.25, 4.0 * Math.ulp(amount)));
+        return Math.abs(amount - reconstructed) <= tolerance;
     }
 }

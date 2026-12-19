@@ -11,6 +11,14 @@
 # The very first bid on an auction may match the opening price exactly.
 minimum-increment: 100.0
 
+# Maximum allowed bid or opening price (clamped 1.0 - 10,000,000,000,000.0).
+# Protects against IEEE-754 precision collapse at extreme numbers.
+max-bid-amount: 1000000000000.0
+
+# Minimum currency step precision for bids and opening prices (clamped 0.0 - 1.0).
+# Default 0.01 prevents sub-cent rounding exploits; set to 0.0 to disable.
+minimum-bid-precision: 0.01
+
 # Global cooldown (in seconds, 0-3600) between accepted bids on an auction.
 bid-cooldown-seconds: 2
 
@@ -38,6 +46,8 @@ anti-sniping:
   extend-seconds: 30
   # Broadcast a notice when anti-sniping extends the timer.
   broadcast: true
+  # Maximum anti-sniping extensions per auction (clamped 0-1000; 0 = unlimited).
+  max-extensions: 20
 
 countdown-alerts:
   # Broadcast remaining-time reminders as the auction approaches its end.
@@ -48,6 +58,12 @@ countdown-alerts:
     - 30
     - 10
     - 5
+
+payout-retry:
+  # Maximum automatic payout retry attempts when Vault deposit fails (clamped 1-100).
+  max-attempts: 5
+  # Delay in seconds between automatic payout retries (clamped 5-3600).
+  delay-seconds: 60
 
 sounds:
   # Play subtle sound effects for GUI interactions, bids, outbids, and wins.

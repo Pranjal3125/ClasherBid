@@ -2,11 +2,17 @@ package network.clasherbid;
 
 import net.milkbowl.vault.economy.Economy;
 import network.clasherbid.auction.AuctionManager;
+import network.clasherbid.auction.BukkitServerBridge;
+import network.clasherbid.auction.EconomyGateway;
+import network.clasherbid.auction.ServerBridge;
+import network.clasherbid.auction.VaultEconomyGateway;
 import network.clasherbid.command.AdminCommand;
 import network.clasherbid.command.BidCommand;
 import network.clasherbid.config.MessageService;
 import network.clasherbid.config.PluginConfig;
 import network.clasherbid.gui.AuctionGui;
+import network.clasherbid.gui.GuiKeys;
+import network.clasherbid.storage.AuctionStateStore;
 import network.clasherbid.storage.HistoryStore;
 import network.clasherbid.storage.LedgerStore;
 import org.bukkit.command.PluginCommand;
@@ -19,6 +25,8 @@ import org.bukkit.plugin.java.JavaPlugin;
  */
 public final class ClasherBidPlugin extends JavaPlugin {
     private Economy economy;
+    private EconomyGateway economyGateway;
+    private ServerBridge serverBridge;
     private PluginConfig pluginConfig;
     private MessageService messages;
     private AuctionManager auctions;
@@ -40,15 +48,19 @@ public final class ClasherBidPlugin extends JavaPlugin {
             return;
         }
         economy = rsp.getProvider();
+        economyGateway = new VaultEconomyGateway(economy);
+        serverBridge = new BukkitServerBridge(this);
         pluginConfig = new PluginConfig(this);
         messages = new MessageService(this, pluginConfig);
+
         LedgerStore ledger = new LedgerStore(getDataFolder(), getLogger());
         HistoryStore history = new HistoryStore(getDataFolder(), getLogger());
+        AuctionStateStore stateStore = new AuctionStateStore(getDataFolder(), getLogger());
 
-        auctions = new AuctionManager(this, economy, pluginConfig, messages, ledger, history);
-        gui = new AuctionGui(this, economy, pluginConfig, messages, auctions);
+        auctions = new AuctionManager(pluginConfig, messages, economyGateway, serverBridge, stateStore, ledger, history);
+        GuiKeys keys = GuiKeys.fromPlugin(this);
+        gui = new AuctionGui(serverBridge, economyGateway, pluginConfig, messages, auctions, keys);
 
-        getServer().getPluginManager().registerEvents(auctions, this);
         getServer().getPluginManager().registerEvents(gui, this);
 
         PluginCommand bidCmd = getCommand("bid");
@@ -59,16 +71,16 @@ public final class ClasherBidPlugin extends JavaPlugin {
             return;
         }
 
-        BidCommand bidCommand = new BidCommand(economy, messages, auctions, gui);
+        BidCommand bidCommand = new BidCommand(economyGateway, messages, auctions, gui);
         bidCmd.setExecutor(bidCommand);
         bidCmd.setTabCompleter(bidCommand);
 
-        AdminCommand adminCommand = new AdminCommand(this, economy, messages, auctions);
+        AdminCommand adminCommand = new AdminCommand(serverBridge, economyGateway, messages, auctions, this::reloadConfiguration);
         adminCmd.setExecutor(adminCommand);
         adminCmd.setTabCompleter(adminCommand);
 
-        auctions.load();
-        getLogger().info("ClasherBid v" + getPluginMeta().getVersion() + " enabled with Vault provider: " + economy.getName());
+        auctions.load(getConfig());
+        getLogger().info("ClasherBid v" + getPluginMeta().getVersion() + " enabled with Vault provider: " + economyGateway.providerName());
     }
 
     public void reloadConfiguration() {
@@ -83,7 +95,10 @@ public final class ClasherBidPlugin extends JavaPlugin {
     }
 
     public Economy economy() { return economy; }
+    public EconomyGateway economyGateway() { return economyGateway; }
+    public ServerBridge serverBridge() { return serverBridge; }
     public PluginConfig pluginConfig() { return pluginConfig; }
     public MessageService messages() { return messages; }
     public AuctionManager auctions() { return auctions; }
+    public AuctionGui gui() { return gui; }
 }

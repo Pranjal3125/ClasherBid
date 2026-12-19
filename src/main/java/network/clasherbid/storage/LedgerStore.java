@@ -8,8 +8,10 @@ import org.bukkit.inventory.ItemStack;
 import java.io.File;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.logging.Logger;
@@ -20,13 +22,16 @@ import java.util.logging.Logger;
  * - pending refund liabilities and idempotent refund transaction records
  * - conservative crash-recovery review markers for claims and refunds
  *
- * Automatically migrates legacy entries from config.yml on first load without data loss.
+ * Automatically migrates legacy entries from config.yml once without data loss or re-import.
  */
 public final class LedgerStore {
+    public static final int MAX_TRANSACTION_RECORDS = 1000;
+
     private final File ledgerFile;
     private final File legacyConfigFile;
     private final Logger logger;
     private YamlConfiguration ledger = new YamlConfiguration();
+    private boolean corrupt;
 
     public LedgerStore(File dataFolder, Logger logger) {
         this.ledgerFile = new File(dataFolder, "ledger.yml");
@@ -34,21 +39,33 @@ public final class LedgerStore {
         this.logger = logger;
     }
 
+    public boolean isCorrupt() {
+        return corrupt;
+    }
+
     public void load(FileConfiguration pluginConfig) {
-        if (ledgerFile.exists()) {
-            this.ledger = YamlConfiguration.loadConfiguration(ledgerFile);
-        } else {
+        this.corrupt = false;
+        YamlAtomicStorage.LoadResult loaded = YamlAtomicStorage.loadSafely(ledgerFile, logger);
+        if (loaded.corrupt()) {
+            this.corrupt = true;
             this.ledger = new YamlConfiguration();
+            if (logger != null) {
+                logger.severe("ledger.yml is corrupt; refusing to overwrite existing ledger or mutate entries.");
+            }
+            return;
         }
+        this.ledger = loaded.yaml();
         migrateLegacyEntries(pluginConfig);
     }
 
     /**
      * One-time crash-safe migration of legacy recovery/pending-delivery entries from config.yml into ledger.yml.
-     * ledger.yml is saved atomically BEFORE removing the legacy sections from config.yml.
+     * Sets migrated-legacy-config: true before stripping config.yml so a failed cleanup never re-imports settled entries.
      */
     private void migrateLegacyEntries(FileConfiguration pluginConfig) {
-        if (pluginConfig == null) return;
+        if (corrupt || pluginConfig == null) return;
+        if (ledger.getBoolean("migrated-legacy-config", false)) return;
+
         boolean hasRecovery = pluginConfig.contains("recovery");
         boolean hasDelivery = pluginConfig.contains("pending-delivery");
         if (!hasRecovery && !hasDelivery) return;
@@ -59,10 +76,15 @@ public final class LedgerStore {
         if (hasDelivery) {
             copySectionIfAbsent(pluginConfig.getConfigurationSection("pending-delivery"), "pending-delivery");
         }
+        ledger.set("migrated-legacy-config", true);
+
         if (!save()) {
-            logger.severe("Failed to migrate legacy recovery/delivery entries from config.yml into ledger.yml.");
+            if (logger != null) {
+                logger.severe("Failed to migrate legacy recovery/delivery entries from config.yml into ledger.yml.");
+            }
             return;
         }
+
         pluginConfig.set("recovery", null);
         pluginConfig.set("pending-delivery", null);
         if (pluginConfig instanceof YamlConfiguration yamlConfig) {
@@ -73,7 +95,9 @@ public final class LedgerStore {
                     "Migrated ledger.yml successfully, but could not clean legacy keys from config.yml."
             );
         }
-        logger.info("Migrated legacy recovery and pending-delivery records from config.yml into ledger.yml.");
+        if (logger != null) {
+            logger.info("Migrated legacy recovery and pending-delivery records from config.yml into ledger.yml.");
+        }
     }
 
     private void copySectionIfAbsent(ConfigurationSection source, String targetPrefix) {
@@ -88,12 +112,43 @@ public final class LedgerStore {
     }
 
     public boolean save() {
+        if (corrupt) {
+            if (logger != null) {
+                logger.severe("Refusing to save ledger.yml while store is flagged corrupt.");
+            }
+            return false;
+        }
         return YamlAtomicStorage.saveAtomically(
                 ledger,
                 ledgerFile,
                 logger,
                 "Could not safely persist ledger.yml. Related transaction remains frozen."
         );
+    }
+
+    private Map<String, Object> pruneOldestTransactions(String sectionPath) {
+        ConfigurationSection section = ledger.getConfigurationSection(sectionPath);
+        if (section == null) return Collections.emptyMap();
+        Set<String> keys = section.getKeys(false);
+        int excess = keys.size() - MAX_TRANSACTION_RECORDS;
+        if (excess <= 0) return Collections.emptyMap();
+
+        Map<String, Object> removed = new LinkedHashMap<>();
+        int count = 0;
+        for (String key : keys) {
+            if (count >= excess) break;
+            removed.put(key, section.get(key));
+            section.set(key, null);
+            count++;
+        }
+        return removed;
+    }
+
+    private void restoreTransactions(String sectionPath, Map<String, Object> removed) {
+        if (removed.isEmpty()) return;
+        for (Map.Entry<String, Object> entry : removed.entrySet()) {
+            ledger.set(sectionPath + "." + entry.getKey(), entry.getValue());
+        }
     }
 
     // -------------------------------------------------------------------------
@@ -111,10 +166,12 @@ public final class LedgerStore {
     }
 
     public boolean queueRefund(UUID playerId, double amount, String transactionId) {
+        if (corrupt) return false;
         if (playerId == null || !Double.isFinite(amount) || amount <= 0.0 || transactionId == null || transactionId.isBlank()) {
             return false;
         }
-        String transactionPath = "recovery.refund-transactions." + transactionId;
+        String txSection = "recovery.refund-transactions";
+        String transactionPath = txSection + "." + transactionId;
         if (ledger.contains(transactionPath)) {
             String recordedPlayer = ledger.getString(transactionPath + ".player", "");
             double recordedAmount = ledger.getDouble(transactionPath + ".amount", Double.NaN);
@@ -123,25 +180,32 @@ public final class LedgerStore {
                     && Math.abs(recordedAmount - amount) < 0.000001) {
                 return true;
             }
-            logger.severe("Refund transaction key collision or corrupt ledger entry: " + transactionId);
+            if (logger != null) {
+                logger.severe("Refund transaction key collision or corrupt ledger entry: " + transactionId);
+            }
             return false;
         }
         String refundPath = "recovery.refund." + playerId;
         double previous = ledger.getDouble(refundPath, 0.0);
         if (!Double.isFinite(previous) || previous < 0.0 || !Double.isFinite(previous + amount)) {
-            logger.severe("Invalid refund balance or overflow for " + playerId);
+            if (logger != null) {
+                logger.severe("Invalid refund balance or overflow for " + playerId);
+            }
             return false;
         }
         ledger.set(transactionPath + ".player", playerId.toString());
         ledger.set(transactionPath + ".amount", amount);
         ledger.set(refundPath, previous + amount);
+        Map<String, Object> pruned = pruneOldestTransactions(txSection);
         if (save()) return true;
         ledger.set(transactionPath, null);
         ledger.set(refundPath, previous > 0.0 ? previous : null);
+        restoreTransactions(txSection, pruned);
         return false;
     }
 
     public boolean markRefundPending(UUID playerId) {
+        if (corrupt || playerId == null) return false;
         String reviewPath = "recovery.refund-review." + playerId;
         String previous = ledger.getString(reviewPath, "");
         ledger.set(reviewPath, "REFUND_PENDING");
@@ -151,6 +215,7 @@ public final class LedgerStore {
     }
 
     public boolean clearRefundAfterSuccess(UUID playerId, double previousAmount) {
+        if (corrupt || playerId == null) return false;
         ledger.set("recovery.refund." + playerId, null);
         ledger.set("recovery.refund-review." + playerId, null);
         if (save()) return true;
@@ -160,6 +225,7 @@ public final class LedgerStore {
     }
 
     public boolean resolveRefundReview(UUID playerId, boolean paid) {
+        if (corrupt || playerId == null) return false;
         String reviewPath = "recovery.refund-review." + playerId;
         String refundPath = "recovery.refund." + playerId;
         String previousReview = ledger.getString(reviewPath, "");
@@ -182,7 +248,12 @@ public final class LedgerStore {
         return ledger.getString("recovery.claim-review." + playerId, "");
     }
 
+    public boolean hasClaimReview(UUID playerId) {
+        return !claimReview(playerId).isEmpty();
+    }
+
     public boolean setClaimReview(UUID playerId, String marker) {
+        if (corrupt || playerId == null) return false;
         String reviewPath = "recovery.claim-review." + playerId;
         String previous = ledger.getString(reviewPath, "");
         ledger.set(reviewPath, marker);
@@ -192,11 +263,13 @@ public final class LedgerStore {
     }
 
     public boolean queueDelivery(UUID playerId, ItemStack stack, String transactionId) {
+        if (corrupt) return false;
         if (playerId == null || stack == null || stack.getType().isAir() || stack.getAmount() <= 0
                 || transactionId == null || transactionId.isBlank()) {
             return false;
         }
-        String tx = "recovery.delivery-transactions." + transactionId;
+        String txSection = "recovery.delivery-transactions";
+        String tx = txSection + "." + transactionId;
         if (ledger.contains(tx)) {
             String recordedPlayer = ledger.getString(tx + ".player", "");
             ItemStack recordedItem = ledger.getItemStack(tx + ".item");
@@ -204,7 +277,9 @@ public final class LedgerStore {
                     && recordedItem.isSimilar(stack) && recordedItem.getAmount() == stack.getAmount()) {
                 return true;
             }
-            logger.severe("Delivery transaction key collision or corrupt ledger entry: " + transactionId);
+            if (logger != null) {
+                logger.severe("Delivery transaction key collision or corrupt ledger entry: " + transactionId);
+            }
             return false;
         }
         String path = "pending-delivery." + playerId;
@@ -216,48 +291,57 @@ public final class LedgerStore {
                 if (value instanceof ItemStack old && !old.getType().isAir() && old.getAmount() > 0) {
                     pending.add(old.clone());
                 } else {
-                    logger.severe("Refusing to append delivery: existing pending-delivery data is corrupt for " + playerId);
+                    if (logger != null) {
+                        logger.severe("Refusing to append delivery: existing pending-delivery data is corrupt for " + playerId);
+                    }
                     return false;
                 }
             }
         } else if (previousValue instanceof ItemStack legacy && !legacy.getType().isAir() && legacy.getAmount() > 0) {
             pending.add(legacy.clone());
         } else if (previousValue != null) {
-            logger.severe("Refusing to overwrite unsupported pending-delivery data for " + playerId);
+            if (logger != null) {
+                logger.severe("Refusing to overwrite unsupported pending-delivery data for " + playerId);
+            }
             return false;
         }
         pending.add(stack.clone());
         ledger.set(path, pending);
         ledger.set(tx + ".player", playerId.toString());
         ledger.set(tx + ".item", stack.clone());
+        Map<String, Object> pruned = pruneOldestTransactions(txSection);
         if (save()) return true;
         ledger.set(path, previousValue);
         ledger.set(tx, null);
+        restoreTransactions(txSection, pruned);
         return false;
     }
 
     public record DeliveryReadResult(List<ItemStack> items, Object rawStored, boolean corrupt) {}
 
     public DeliveryReadResult readPendingDeliveries(UUID playerId) {
+        if (playerId == null) {
+            return new DeliveryReadResult(List.of(), null, false);
+        }
         String path = "pending-delivery." + playerId;
         Object stored = ledger.get(path);
         List<?> raw = ledger.getList(path);
         List<ItemStack> pending = new ArrayList<>();
-        boolean corrupt = false;
+        boolean entryCorrupt = false;
         if (raw != null) {
             for (Object value : raw) {
                 if (value instanceof ItemStack stack && !stack.getType().isAir() && stack.getAmount() > 0) {
                     pending.add(stack.clone());
                 } else {
-                    corrupt = true;
+                    entryCorrupt = true;
                 }
             }
         } else if (stored instanceof ItemStack legacy && !legacy.getType().isAir() && legacy.getAmount() > 0) {
             pending.add(legacy.clone());
         } else if (stored != null) {
-            corrupt = true;
+            entryCorrupt = true;
         }
-        if (corrupt || (stored != null && pending.isEmpty() && (raw == null || !raw.isEmpty()))) {
+        if (entryCorrupt || (stored != null && pending.isEmpty() && (raw == null || !raw.isEmpty()))) {
             return new DeliveryReadResult(List.of(), stored, true);
         }
         return new DeliveryReadResult(pending, stored, false);
@@ -269,7 +353,14 @@ public final class LedgerStore {
         return result.corrupt() ? 0 : result.items().size();
     }
 
+    public int rawPendingDeliveryCount(UUID playerId) {
+        if (playerId == null) return 0;
+        DeliveryReadResult result = readPendingDeliveries(playerId);
+        return result.corrupt() ? -1 : result.items().size();
+    }
+
     public boolean finalizeClaim(UUID playerId, List<ItemStack> remaining, Object previousStored) {
+        if (corrupt || playerId == null) return false;
         String path = "pending-delivery." + playerId;
         String reviewPath = "recovery.claim-review." + playerId;
         ledger.set(path, remaining.isEmpty() ? null : remaining);
@@ -281,11 +372,15 @@ public final class LedgerStore {
     }
 
     public boolean resolveClaimReview(UUID playerId, boolean delivered) {
+        if (corrupt || playerId == null) return false;
         String reviewPath = "recovery.claim-review." + playerId;
         String deliveryPath = "pending-delivery." + playerId;
         String previousReview = ledger.getString(reviewPath, "");
         Object previousDelivery = ledger.get(deliveryPath);
         if (previousReview.isEmpty()) return false;
+        if (!delivered && "CLAIM_DATA_CORRUPT".equals(previousReview)) {
+            return false;
+        }
         if (delivered) ledger.set(deliveryPath, null);
         ledger.set(reviewPath, null);
         if (save()) return true;

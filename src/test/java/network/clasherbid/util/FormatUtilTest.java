@@ -1,7 +1,16 @@
 package network.clasherbid.util;
 
+import net.kyori.adventure.text.Component;
+import net.kyori.adventure.text.format.TextDecoration;
+import net.kyori.adventure.text.minimessage.MiniMessage;
+import net.kyori.adventure.text.serializer.plain.PlainTextComponentSerializer;
+import network.clasherbid.PaperTestHarness;
 import org.bukkit.Material;
+import org.bukkit.inventory.ItemStack;
+import org.bukkit.inventory.meta.ItemMeta;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -22,6 +31,26 @@ final class FormatUtilTest {
         assertEquals("Netherite Sword", FormatUtil.formatMaterialName(Material.NETHERITE_SWORD));
         assertEquals("Diamond", FormatUtil.formatMaterialName(Material.DIAMOND));
         assertEquals("Unknown", FormatUtil.formatMaterialName(null));
+    }
+
+    @Test
+    void formatItemNameHandlesNullAirPlainCustomAndStackedItems() {
+        PaperTestHarness.ensureServer();
+
+        assertEquals("Unknown", FormatUtil.formatItemName(null));
+        assertEquals("Unknown", FormatUtil.formatItemName(PaperTestHarness.itemStack(Material.AIR)));
+
+        ItemStack plain = PaperTestHarness.itemStack(Material.DIAMOND_SWORD, 1);
+        assertEquals("Diamond Sword", FormatUtil.formatItemName(plain));
+
+        ItemStack stacked = PaperTestHarness.itemStack(Material.EMERALD, 16);
+        assertEquals("16x Emerald", FormatUtil.formatItemName(stacked));
+
+        ItemStack renamed = PaperTestHarness.itemStack(Material.NETHERITE_SWORD, 2);
+        ItemMeta meta = renamed.getItemMeta();
+        meta.displayName(Component.text("God Blade"));
+        renamed.setItemMeta(meta);
+        assertEquals("2x God Blade", FormatUtil.formatItemName(renamed));
     }
 
     @Test
@@ -46,5 +75,59 @@ final class FormatUtilTest {
         assertTrue(FormatUtil.parseAmount("abc").isEmpty());
         assertTrue(FormatUtil.parseAmount("100x").isEmpty());
         assertTrue(FormatUtil.parseAmount("NaN").isEmpty());
+    }
+
+    @Test
+    void escapeMiniMessageNeutralizesInjectedTags() {
+        assertEquals("", FormatUtil.escapeMiniMessage(null));
+        assertEquals("", FormatUtil.escapeMiniMessage(""));
+
+        String malicious = "<red>Evil</red><click:run_command:'/op player'>[Click]</click>";
+        String escaped = FormatUtil.escapeMiniMessage(malicious);
+        Component parsed = MiniMessage.miniMessage().deserialize("<gray>Item:</gray> " + escaped);
+        String plain = PlainTextComponentSerializer.plainText().serialize(parsed);
+        assertEquals("Item: " + malicious, plain);
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+            "100.0, 0.01, true",
+            "100.01, 0.01, true",
+            "100.50, 0.01, true",
+            "0.01, 0.01, true",
+            "1000000000000.0, 0.01, true",
+            "0.009, 0.01, false",
+            "0.001, 0.01, false",
+            "100.001, 0.01, false",
+            "100.005, 0.01, false",
+            "0.0, 0.01, false",
+            "-1.0, 0.01, false",
+            "0.0001, 0.0, true",
+            "0.0, 0.0, false",
+            "100.0, -0.01, false"
+    })
+    void isValidPrecisionEnforcesStepBoundsAndRejectsSubCentOrInvalidAmounts(
+            double amount,
+            double minStep,
+            boolean expected
+    ) {
+        assertEquals(expected, FormatUtil.isValidPrecision(amount, minStep));
+    }
+
+    @Test
+    void isValidPrecisionRejectsNonFiniteNumbers() {
+        assertFalse(FormatUtil.isValidPrecision(Double.NaN, 0.01));
+        assertFalse(FormatUtil.isValidPrecision(Double.POSITIVE_INFINITY, 0.01));
+        assertFalse(FormatUtil.isValidPrecision(100.0, Double.NaN));
+        assertFalse(FormatUtil.isValidPrecision(100.0, Double.POSITIVE_INFINITY));
+    }
+
+    @Test
+    void noItalicDisablesDefaultItalicsWhenAbsent() {
+        Component plain = FormatUtil.noItalic(Component.text("Hello"));
+        assertEquals(TextDecoration.State.FALSE, plain.decoration(TextDecoration.ITALIC));
+
+        Component explicitItalic = FormatUtil.noItalic(Component.text("Styled").decorate(TextDecoration.ITALIC));
+        assertEquals(TextDecoration.State.TRUE, explicitItalic.decoration(TextDecoration.ITALIC));
     }
 }

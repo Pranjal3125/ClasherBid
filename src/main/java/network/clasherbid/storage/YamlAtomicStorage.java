@@ -1,5 +1,6 @@
 package network.clasherbid.storage;
 
+import org.bukkit.configuration.InvalidConfigurationException;
 import org.bukkit.configuration.file.YamlConfiguration;
 
 import java.io.File;
@@ -10,15 +11,36 @@ import java.util.logging.Level;
 import java.util.logging.Logger;
 
 /**
- * Atomic YAML writer that writes to a sibling temporary file before replacing the target file.
+ * Atomic YAML reader/writer that detects corrupt YAML files without silent data loss
+ * and writes to a sibling temporary file before replacing the target file.
  */
 public final class YamlAtomicStorage {
+    public record LoadResult(YamlConfiguration yaml, boolean exists, boolean corrupt) {}
+
     private YamlAtomicStorage() {}
+
+    public static LoadResult loadSafely(File target, Logger logger) {
+        if (target == null || !target.exists()) {
+            return new LoadResult(new YamlConfiguration(), false, false);
+        }
+        YamlConfiguration yaml = new YamlConfiguration();
+        try {
+            yaml.load(target);
+            return new LoadResult(yaml, true, false);
+        } catch (IOException | InvalidConfigurationException | RuntimeException ex) {
+            if (logger != null) {
+                logger.log(Level.SEVERE, "Failed to parse YAML file safely: " + target.getAbsolutePath(), ex);
+            }
+            return new LoadResult(new YamlConfiguration(), true, true);
+        }
+    }
 
     public static boolean saveAtomically(YamlConfiguration yaml, File target, Logger logger, String failureMessage) {
         File parent = target.getParentFile();
         if (parent != null && !parent.exists() && !parent.mkdirs()) {
-            logger.severe("Could not create data directory: " + parent.getAbsolutePath());
+            if (logger != null) {
+                logger.severe("Could not create data directory: " + parent.getAbsolutePath());
+            }
             return false;
         }
         File temp = new File(parent, target.getName() + ".tmp");
@@ -35,9 +57,19 @@ public final class YamlAtomicStorage {
                 }
             }
             return true;
-        } catch (IOException ex) {
-            logger.log(Level.SEVERE, failureMessage, ex);
+        } catch (IOException | RuntimeException ex) {
+            if (logger != null) {
+                logger.log(Level.SEVERE, failureMessage, ex);
+            }
             return false;
+        } finally {
+            try {
+                Files.deleteIfExists(temp.toPath());
+            } catch (IOException cleanupEx) {
+                if (logger != null) {
+                    logger.log(Level.WARNING, "Could not remove temporary file: " + temp.getAbsolutePath(), cleanupEx);
+                }
+            }
         }
     }
 }

@@ -24,17 +24,33 @@ public final class HistoryStore {
     private final Logger logger;
     private final List<String> entries = new ArrayList<>();
     private final Set<String> recordedTransactions = new HashSet<>();
+    private boolean corrupt;
 
     public HistoryStore(File dataFolder, Logger logger) {
         this.file = new File(dataFolder, "auction-history.yml");
         this.logger = logger;
     }
 
+    public boolean isCorrupt() {
+        return corrupt;
+    }
+
     public void load() {
         entries.clear();
         recordedTransactions.clear();
+        corrupt = false;
         if (!file.exists()) return;
-        YamlConfiguration saved = YamlConfiguration.loadConfiguration(file);
+
+        YamlAtomicStorage.LoadResult loaded = YamlAtomicStorage.loadSafely(file, logger);
+        if (loaded.corrupt()) {
+            corrupt = true;
+            if (logger != null) {
+                logger.severe("auction-history.yml is corrupt; refusing to overwrite existing history file.");
+            }
+            return;
+        }
+
+        YamlConfiguration saved = loaded.yaml();
         entries.addAll(saved.getStringList("entries"));
         recordedTransactions.addAll(saved.getStringList("transactions"));
         while (entries.size() > MAX_ENTRIES) {
@@ -48,9 +64,15 @@ public final class HistoryStore {
 
     /**
      * Records an auction outcome at most once per transactionId.
-     * Returns true if already recorded or durably saved; false on persistence failure.
+     * Returns true if already recorded or durably saved; false on persistence failure or corrupt store.
      */
     public boolean record(String itemLabel, String winner, String formattedAmount, String transactionId) {
+        if (corrupt) {
+            if (logger != null) {
+                logger.severe("Refusing to write auction-history.yml while store is flagged corrupt.");
+            }
+            return false;
+        }
         if (transactionId == null || transactionId.isBlank()) return false;
         if (!recordedTransactions.add(transactionId)) return true;
 

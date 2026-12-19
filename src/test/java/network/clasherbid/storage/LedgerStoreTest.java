@@ -1,10 +1,18 @@
 package network.clasherbid.storage;
 
+import network.clasherbid.PaperTestHarness;
+import org.bukkit.Material;
+import org.bukkit.configuration.ConfigurationSection;
 import org.bukkit.configuration.file.YamlConfiguration;
+import org.bukkit.inventory.ItemStack;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.List;
 import java.util.UUID;
 import java.util.logging.Logger;
 
@@ -69,5 +77,208 @@ final class LedgerStoreTest {
         reloaded.load(new YamlConfiguration());
         assertEquals(1200.0, reloaded.pendingRefund(player), 0.0001);
         assertEquals("REFUND_PENDING", reloaded.refundReview(player));
+    }
+
+    @Test
+    void corruptLedgerRefusesOverwriteAndBlocksMutations(@TempDir Path tempDir) throws IOException {
+        PaperTestHarness.ensureServer();
+        Path ledgerPath = tempDir.resolve("ledger.yml");
+        String corruptYaml = "recovery:\n  refund: [broken\n\t:\n";
+        Files.writeString(ledgerPath, corruptYaml, StandardCharsets.UTF_8);
+
+        LedgerStore store = new LedgerStore(tempDir.toFile(), Logger.getLogger("LedgerCorruptTest"));
+        store.load(new YamlConfiguration());
+
+        assertTrue(store.isCorrupt());
+        UUID player = UUID.randomUUID();
+        assertFalse(store.save());
+        assertFalse(store.queueRefund(player, 100.0, "tx-1"));
+        assertFalse(store.markRefundPending(player));
+        assertFalse(store.clearRefundAfterSuccess(player, 100.0));
+        assertFalse(store.resolveRefundReview(player, true));
+        assertFalse(store.queueDelivery(player, PaperTestHarness.itemStack(Material.DIAMOND, 1), "del-1"));
+        assertFalse(store.setClaimReview(player, "CLAIM_PENDING"));
+        assertFalse(store.finalizeClaim(player, List.of(), null));
+        assertFalse(store.resolveClaimReview(player, true));
+
+        // Original corrupt file on disk must remain untouched.
+        assertEquals(corruptYaml, Files.readString(ledgerPath, StandardCharsets.UTF_8));
+    }
+
+    @Test
+    void oneTimeMigrationFlagPreventsReimportAfterPartialCleanupFailure(@TempDir Path tempDir) throws IOException {
+        PaperTestHarness.ensureServer();
+        UUID player = UUID.randomUUID();
+        ItemStack legacyItem = PaperTestHarness.itemStack(Material.NETHERITE_INGOT, 2);
+
+        // Force config.yml cleanup save to fail by placing a non-empty directory at config.yml.
+        Path blockingConfigDir = tempDir.resolve("config.yml");
+        Files.createDirectory(blockingConfigDir);
+        Files.writeString(blockingConfigDir.resolve("lock.txt"), "keep", StandardCharsets.UTF_8);
+
+        YamlConfiguration legacyConfig = new YamlConfiguration();
+        legacyConfig.set("recovery.refund." + player, 1200.0);
+        legacyConfig.set("pending-delivery." + player, List.of(legacyItem));
+
+        LedgerStore store = new LedgerStore(tempDir.toFile(), Logger.getLogger("LedgerBug10Test"));
+        store.load(legacyConfig);
+
+        assertFalse(store.isCorrupt());
+        assertEquals(1200.0, store.pendingRefund(player), 0.0001);
+        assertEquals(1, store.rawPendingDeliveryCount(player));
+
+        // Verify migrated-legacy-config: true was persisted into ledger.yml.
+        YamlConfiguration persistedLedger = YamlConfiguration.loadConfiguration(tempDir.resolve("ledger.yml").toFile());
+        assertTrue(persistedLedger.getBoolean("migrated-legacy-config", false));
+
+        // Settle both refund and item delivery.
+        assertTrue(store.clearRefundAfterSuccess(player, 1200.0));
+        LedgerStore.DeliveryReadResult read = store.readPendingDeliveries(player);
+        assertTrue(store.finalizeClaim(player, List.of(), read.rawStored()));
+        assertEquals(0.0, store.pendingRefund(player), 0.0001);
+        assertEquals(0, store.rawPendingDeliveryCount(player));
+
+        // Simulate restart where config.yml still contains the uncleaned legacy entries.
+        YamlConfiguration uncleanedLegacyConfig = new YamlConfiguration();
+        uncleanedLegacyConfig.set("recovery.refund." + player, 1200.0);
+        uncleanedLegacyConfig.set("pending-delivery." + player, List.of(legacyItem));
+
+        LedgerStore reloaded = new LedgerStore(tempDir.toFile(), Logger.getLogger("LedgerBug10ReloadTest"));
+        reloaded.load(uncleanedLegacyConfig);
+
+        assertEquals(0.0, reloaded.pendingRefund(player), 0.0001, "Settled refund must NOT be re-imported");
+        assertEquals(0, reloaded.rawPendingDeliveryCount(player), "Claimed delivery must NOT be re-imported");
+    }
+
+    @Test
+    void prunesRefundAndDeliveryTransactionsFifoAtMaxRecords(@TempDir Path tempDir) {
+        PaperTestHarness.ensureServer();
+        LedgerStore store = new LedgerStore(tempDir.toFile(), Logger.getLogger("LedgerPruneTest"));
+        store.load(new YamlConfiguration());
+
+        UUID player = UUID.randomUUID();
+        int total = LedgerStore.MAX_TRANSACTION_RECORDS + 5;
+        for (int i = 1; i <= total; i++) {
+            assertTrue(store.queueRefund(player, 1.0, "ref-" + i));
+        }
+        assertEquals(total, store.pendingRefund(player), 0.0001);
+
+        YamlConfiguration saved = YamlConfiguration.loadConfiguration(tempDir.resolve("ledger.yml").toFile());
+        ConfigurationSection refundTx = saved.getConfigurationSection("recovery.refund-transactions");
+        assertNotNull(refundTx);
+        assertEquals(LedgerStore.MAX_TRANSACTION_RECORDS, refundTx.getKeys(false).size());
+        assertFalse(refundTx.contains("ref-1"), "Oldest transaction should be pruned FIFO");
+        assertFalse(refundTx.contains("ref-5"));
+        assertTrue(refundTx.contains("ref-6"));
+        assertTrue(refundTx.contains("ref-" + total));
+
+        // Latest transaction remains idempotent across reload.
+        LedgerStore reloaded = new LedgerStore(tempDir.toFile(), Logger.getLogger("LedgerPruneReloadTest"));
+        reloaded.load(new YamlConfiguration());
+        assertTrue(reloaded.queueRefund(player, 1.0, "ref-" + total));
+        assertEquals(total, reloaded.pendingRefund(player), 0.0001);
+
+        // Also verify FIFO cap on delivery-transactions.
+        ItemStack diamond = PaperTestHarness.itemStack(Material.DIAMOND, 1);
+        for (int i = 1; i <= total; i++) {
+            assertTrue(reloaded.queueDelivery(player, diamond, "del-" + i));
+        }
+        YamlConfiguration savedAfterDel = YamlConfiguration.loadConfiguration(tempDir.resolve("ledger.yml").toFile());
+        ConfigurationSection delTx = savedAfterDel.getConfigurationSection("recovery.delivery-transactions");
+        assertNotNull(delTx);
+        assertEquals(LedgerStore.MAX_TRANSACTION_RECORDS, delTx.getKeys(false).size());
+        assertFalse(delTx.contains("del-1"));
+        assertTrue(delTx.contains("del-6"));
+        assertTrue(delTx.contains("del-" + total));
+    }
+
+    @Test
+    void rawPendingDeliveryCountAndHasClaimReviewDistinguishFrozenAndCorruptClaims(@TempDir Path tempDir) {
+        PaperTestHarness.ensureServer();
+        LedgerStore store = new LedgerStore(tempDir.toFile(), Logger.getLogger("LedgerBug11Test"));
+        store.load(new YamlConfiguration());
+
+        UUID player = UUID.randomUUID();
+        assertTrue(store.queueDelivery(player, PaperTestHarness.itemStack(Material.DIAMOND, 1), "d1"));
+        assertTrue(store.queueDelivery(player, PaperTestHarness.itemStack(Material.EMERALD, 3), "d2"));
+
+        assertFalse(store.hasClaimReview(player));
+        assertEquals(2, store.pendingDeliveryCount(player));
+        assertEquals(2, store.rawPendingDeliveryCount(player));
+
+        assertTrue(store.setClaimReview(player, "CLAIM_PENDING"));
+        assertTrue(store.hasClaimReview(player));
+        assertEquals(0, store.pendingDeliveryCount(player));
+        assertEquals(2, store.rawPendingDeliveryCount(player));
+
+        // Corrupt per-player pending-delivery entry in ledger.yml.
+        UUID corruptPlayer = UUID.randomUUID();
+        YamlConfiguration raw = YamlConfiguration.loadConfiguration(tempDir.resolve("ledger.yml").toFile());
+        raw.set("pending-delivery." + corruptPlayer, "not-an-itemstack");
+        raw.set("recovery.claim-review." + corruptPlayer, "CLAIM_DATA_CORRUPT");
+        assertTrue(YamlAtomicStorage.saveAtomically(raw, tempDir.resolve("ledger.yml").toFile(), null, "save"));
+
+        LedgerStore reloaded = new LedgerStore(tempDir.toFile(), Logger.getLogger("LedgerBug11ReloadTest"));
+        reloaded.load(new YamlConfiguration());
+
+        assertTrue(reloaded.hasClaimReview(corruptPlayer));
+        assertEquals(0, reloaded.pendingDeliveryCount(corruptPlayer));
+        assertEquals(-1, reloaded.rawPendingDeliveryCount(corruptPlayer));
+        assertTrue(reloaded.readPendingDeliveries(corruptPlayer).corrupt());
+    }
+
+    @Test
+    void claimDataCorruptBlocksUndeliveredResolutionButAllowsDelivered(@TempDir Path tempDir) {
+        PaperTestHarness.ensureServer();
+        UUID player = UUID.randomUUID();
+
+        YamlConfiguration raw = new YamlConfiguration();
+        raw.set("pending-delivery." + player, List.of("corrupt-entry"));
+        raw.set("recovery.claim-review." + player, "CLAIM_DATA_CORRUPT");
+        assertTrue(YamlAtomicStorage.saveAtomically(raw, tempDir.resolve("ledger.yml").toFile(), null, "seed"));
+
+        LedgerStore store = new LedgerStore(tempDir.toFile(), Logger.getLogger("LedgerBug19Test"));
+        store.load(new YamlConfiguration());
+
+        assertEquals("CLAIM_DATA_CORRUPT", store.claimReview(player));
+        assertFalse(store.resolveClaimReview(player, false), "undelivered must be blocked for CLAIM_DATA_CORRUPT");
+        assertEquals("CLAIM_DATA_CORRUPT", store.claimReview(player));
+
+        assertTrue(store.resolveClaimReview(player, true), "delivered must clear corrupt record");
+        assertEquals("", store.claimReview(player));
+        assertEquals(0, store.rawPendingDeliveryCount(player));
+    }
+
+    @Test
+    void deliveryLifecycleRoundTripsItemsThroughYamlPersistence(@TempDir Path tempDir) {
+        PaperTestHarness.ensureServer();
+        LedgerStore store = new LedgerStore(tempDir.toFile(), Logger.getLogger("LedgerDeliveryRoundTripTest"));
+        store.load(new YamlConfiguration());
+
+        UUID player = UUID.randomUUID();
+        ItemStack sword = PaperTestHarness.itemStack(Material.NETHERITE_SWORD, 1);
+        ItemStack gold = PaperTestHarness.itemStack(Material.GOLD_INGOT, 16);
+
+        assertTrue(store.queueDelivery(player, sword, "auc-1"));
+        assertTrue(store.queueDelivery(player, sword, "auc-1")); // idempotent
+        assertTrue(store.queueDelivery(player, gold, "auc-2"));
+
+        LedgerStore reloaded = new LedgerStore(tempDir.toFile(), Logger.getLogger("LedgerDeliveryReloadTest"));
+        reloaded.load(new YamlConfiguration());
+
+        LedgerStore.DeliveryReadResult result = reloaded.readPendingDeliveries(player);
+        assertFalse(result.corrupt());
+        assertEquals(2, result.items().size());
+        assertEquals(Material.NETHERITE_SWORD, result.items().get(0).getType());
+        assertEquals(Material.GOLD_INGOT, result.items().get(1).getType());
+        assertEquals(16, result.items().get(1).getAmount());
+
+        // Partial claim keeps remaining item.
+        assertTrue(reloaded.finalizeClaim(player, List.of(result.items().get(1)), result.rawStored()));
+        assertEquals(1, reloaded.rawPendingDeliveryCount(player));
+
+        // Full claim clears queue.
+        assertTrue(reloaded.finalizeClaim(player, List.of(), result.rawStored()));
+        assertEquals(0, reloaded.rawPendingDeliveryCount(player));
     }
 }
