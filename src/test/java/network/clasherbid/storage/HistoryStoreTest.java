@@ -63,4 +63,40 @@ final class HistoryStoreTest {
         assertFalse(store.record("Diamond", "Steve", "$500", "   "));
         assertTrue(store.entries().isEmpty());
     }
+
+    @Test
+    void prunesTransactionIdsFifoAtMaxAndRollsBackOnSaveFailure(@TempDir Path tempDir) throws IOException {
+        Logger logger = Logger.getLogger("HistoryPruneTest");
+        HistoryStore store = new HistoryStore(tempDir.toFile(), logger);
+        store.load();
+
+        int total = HistoryStore.MAX_TRANSACTION_RECORDS + 3;
+        for (int i = 1; i <= total; i++) {
+            assertTrue(store.record("Item " + i, "Winner", "$100", "htx-" + i));
+        }
+
+        org.bukkit.configuration.file.YamlConfiguration saved =
+                org.bukkit.configuration.file.YamlConfiguration.loadConfiguration(tempDir.resolve("auction-history.yml").toFile());
+        var txList = saved.getStringList("transactions");
+        assertEquals(HistoryStore.MAX_TRANSACTION_RECORDS, txList.size());
+        assertFalse(txList.contains("htx-1"), "Oldest history transaction ID should prune FIFO");
+        assertFalse(txList.contains("htx-3"));
+        assertTrue(txList.contains("htx-4"));
+        assertTrue(txList.contains("htx-" + total));
+
+        // Block history file so next record fails and rolls back both entries and pruned tx IDs.
+        Path histPath = tempDir.resolve("auction-history.yml");
+        Files.deleteIfExists(histPath);
+        Files.createDirectory(histPath);
+        Path lockFile = histPath.resolve("lock.txt");
+        Files.writeString(lockFile, "lock", StandardCharsets.UTF_8);
+
+        assertFalse(store.record("FailItem", "Nobody", "$1", "htx-fail"));
+        // Verify htx-4 was rolled back (still considered recorded -> idempotent true without writing)
+        assertTrue(store.record("Item 4", "Winner", "$100", "htx-4"));
+        assertFalse(store.entries().get(0).startsWith("FailItem"));
+
+        Files.deleteIfExists(lockFile);
+        Files.deleteIfExists(histPath);
+    }
 }

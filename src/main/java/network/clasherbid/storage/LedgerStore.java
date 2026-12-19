@@ -137,7 +137,8 @@ public final class LedgerStore {
         int count = 0;
         for (String key : keys) {
             if (count >= excess) break;
-            removed.put(key, section.get(key));
+            ConfigurationSection child = section.getConfigurationSection(key);
+            removed.put(key, child != null ? new LinkedHashMap<>(child.getValues(false)) : section.get(key));
             section.set(key, null);
             count++;
         }
@@ -147,7 +148,12 @@ public final class LedgerStore {
     private void restoreTransactions(String sectionPath, Map<String, Object> removed) {
         if (removed.isEmpty()) return;
         for (Map.Entry<String, Object> entry : removed.entrySet()) {
-            ledger.set(sectionPath + "." + entry.getKey(), entry.getValue());
+            String path = sectionPath + "." + entry.getKey();
+            if (entry.getValue() instanceof Map<?, ?> map) {
+                ledger.createSection(path, map);
+            } else {
+                ledger.set(path, entry.getValue());
+            }
         }
     }
 

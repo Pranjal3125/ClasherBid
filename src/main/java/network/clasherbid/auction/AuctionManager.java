@@ -212,6 +212,10 @@ public final class AuctionManager {
         return Double.isFinite(minimum) ? minimum : config.maxBidAmount();
     }
 
+    public double maxBidAmount() {
+        return config.maxBidAmount();
+    }
+
     public List<String> recentBids() { return List.copyOf(bidHistory); }
     public List<String> auctionHistory() { return history.entries(); }
     public double pendingRefund(UUID playerId) { return ledger.pendingRefund(playerId); }
@@ -690,16 +694,19 @@ public final class AuctionManager {
         }
         if (recoveryBlocked || !settlementReview.isEmpty() || !config.countdownAlertsEnabled()) return;
         long remaining = secondsLeft();
+        Long crossedLowest = null;
         for (long threshold : config.countdownAlertSeconds().descendingSet()) {
             if (remaining <= threshold && threshold < lastAlertedSecond) {
-                lastAlertedSecond = threshold;
-                messages.broadcast("broadcast.countdown",
-                        Placeholder.unparsed("item", auctionItemName()),
-                        Placeholder.unparsed("time", FormatUtil.formatDuration(remaining)),
-                        Placeholder.unparsed("amount", economy.format(currentBid))
-                );
-                break;
+                crossedLowest = threshold;
             }
+        }
+        if (crossedLowest != null) {
+            lastAlertedSecond = crossedLowest;
+            messages.broadcast("broadcast.countdown",
+                    Placeholder.unparsed("item", auctionItemName()),
+                    Placeholder.unparsed("time", FormatUtil.formatDuration(remaining)),
+                    Placeholder.unparsed("amount", economy.format(currentBid))
+            );
         }
     }
 

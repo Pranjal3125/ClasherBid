@@ -205,10 +205,21 @@ public final class AuctionGui implements Listener {
                 int slot = HISTORY_SLOTS[i - start];
                 String rawEntry = entries.get(i);
                 String[] parts = rawEntry.split(" \\| ");
-                String itemPart = parts.length > 0 ? parts[0] : rawEntry;
-                String winnerPart = parts.length > 1 ? parts[1] : "Unknown";
-                String amountPart = parts.length > 2 ? parts[2] : "-";
-                String timePart = parts.length > 3 ? parts[3] : "";
+                String itemPart;
+                String winnerPart;
+                String amountPart;
+                String timePart;
+                if (parts.length >= 4) {
+                    timePart = parts[parts.length - 1];
+                    amountPart = parts[parts.length - 2];
+                    winnerPart = parts[parts.length - 3];
+                    itemPart = String.join(" | ", java.util.Arrays.copyOfRange(parts, 0, parts.length - 3));
+                } else {
+                    itemPart = parts.length > 0 ? parts[0] : rawEntry;
+                    winnerPart = parts.length > 1 ? parts[1] : "Unknown";
+                    amountPart = parts.length > 2 ? parts[2] : "-";
+                    timePart = "";
+                }
                 List<String> lore = new ArrayList<>();
                 lore.add("<gray>Winner:</gray> <yellow>" + escapeMini(winnerPart) + "</yellow>");
                 lore.add("<gray>Final Price:</gray> <green>" + escapeMini(amountPart) + "</green>");

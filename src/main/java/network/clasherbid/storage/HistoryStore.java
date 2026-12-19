@@ -7,8 +7,10 @@ import java.time.Instant;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
-import java.util.HashSet;
+import java.util.Iterator;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Objects;
 import java.util.Set;
 import java.util.logging.Logger;
 
@@ -17,13 +19,14 @@ import java.util.logging.Logger;
  */
 public final class HistoryStore {
     public static final int MAX_ENTRIES = 25;
+    public static final int MAX_TRANSACTION_RECORDS = 1000;
     private static final DateTimeFormatter TIMESTAMP_FORMAT =
             DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm 'UTC'").withZone(ZoneOffset.UTC);
 
     private final File file;
     private final Logger logger;
     private final List<String> entries = new ArrayList<>();
-    private final Set<String> recordedTransactions = new HashSet<>();
+    private final Set<String> recordedTransactions = new LinkedHashSet<>();
     private boolean corrupt;
 
     public HistoryStore(File dataFolder, Logger logger) {
@@ -56,6 +59,20 @@ public final class HistoryStore {
         while (entries.size() > MAX_ENTRIES) {
             entries.remove(entries.size() - 1);
         }
+        pruneTransactionsFifo();
+    }
+
+    private List<String> pruneTransactionsFifo() {
+        int excess = recordedTransactions.size() - MAX_TRANSACTION_RECORDS;
+        if (excess <= 0) return List.of();
+        List<String> pruned = new ArrayList<>(excess);
+        Iterator<String> it = recordedTransactions.iterator();
+        while (excess > 0 && it.hasNext()) {
+            pruned.add(it.next());
+            it.remove();
+            excess--;
+        }
+        return pruned;
     }
 
     public List<String> entries() {
@@ -77,11 +94,18 @@ public final class HistoryStore {
         if (!recordedTransactions.add(transactionId)) return true;
 
         List<String> previousEntries = new ArrayList<>(entries);
-        String entry = itemLabel + " | " + winner + " | " + formattedAmount + " | " + TIMESTAMP_FORMAT.format(Instant.now());
+        List<String> previousTransactions = new ArrayList<>(recordedTransactions);
+        previousTransactions.remove(previousTransactions.size() - 1);
+
+        String safeItem = Objects.toString(itemLabel, "Unknown");
+        String safeWinner = Objects.toString(winner, "Unknown");
+        String safeAmount = Objects.toString(formattedAmount, "-");
+        String entry = safeItem + " | " + safeWinner + " | " + safeAmount + " | " + TIMESTAMP_FORMAT.format(Instant.now());
         entries.add(0, entry);
         while (entries.size() > MAX_ENTRIES) {
             entries.remove(entries.size() - 1);
         }
+        pruneTransactionsFifo();
 
         YamlConfiguration yaml = new YamlConfiguration();
         yaml.set("entries", entries);
@@ -93,7 +117,8 @@ public final class HistoryStore {
                 logger,
                 "Could not safely save auction history; settlement remains recoverable."
         )) {
-            recordedTransactions.remove(transactionId);
+            recordedTransactions.clear();
+            recordedTransactions.addAll(previousTransactions);
             entries.clear();
             entries.addAll(previousEntries);
             return false;

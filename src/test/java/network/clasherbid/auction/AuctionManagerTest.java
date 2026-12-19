@@ -473,4 +473,35 @@ final class AuctionManagerTest {
         assertTrue(winner.inventory().contains(Material.DIAMOND_CHESTPLATE, 1));
         assertEquals(0, f.manager.rawPendingDeliveryCount(winner.uuid()));
     }
+
+    @Test
+    void lagJumpAcrossMultipleCountdownThresholdsBroadcastsOnce(@TempDir Path tempDir) {
+        PaperTestHarness.ensureServer();
+        YamlConfiguration cfg = new YamlConfiguration();
+        cfg.set("countdown-alerts.enabled", true);
+        cfg.set("countdown-alerts.seconds", List.of(60, 30, 10, 5));
+        Fixture f = new Fixture(tempDir, cfg);
+
+        PaperTestHarness.TestPlayer seller = f.server.registerPlayer(UUID.randomUUID(), "Seller");
+        assertTrue(f.manager.start(seller.player(), PaperTestHarness.itemStack(Material.DIAMOND, 1), 100.0, 90L));
+        assertTrue(f.manager.completeStart());
+        f.server.clearMessagesAndBroadcasts();
+
+        // Jump straight from 90s remaining to 29s remaining (crossing both 60s and 30s thresholds).
+        f.server.advanceSeconds(61); // 29s left
+        f.server.runRepeatingTicks();
+        assertEquals(1, f.server.broadcastPlainMessages().size(), "Lag jump should fire one countdown broadcast");
+
+        // Next second (28s left) must NOT double-fire the already-passed 30s threshold!
+        f.server.clearMessagesAndBroadcasts();
+        f.server.advanceSeconds(1); // 28s left
+        f.server.runRepeatingTicks();
+        assertTrue(f.server.broadcastPlainMessages().isEmpty(), "Already-crossed 30s threshold must not fire again at 28s");
+
+        // Crossing 10s later still fires cleanly.
+        f.server.advanceSeconds(18); // 10s left
+        f.server.runRepeatingTicks();
+        assertEquals(1, f.server.broadcastPlainMessages().size());
+        assertTrue(f.server.broadcastPlainMessages().get(0).contains("10s"));
+    }
 }

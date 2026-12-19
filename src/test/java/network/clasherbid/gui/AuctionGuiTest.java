@@ -397,4 +397,26 @@ final class AuctionGuiTest {
         f.gui.onClick(normalClick);
         assertFalse(normalClick.isCancelled(), "Non-ClasherBid inventories must remain unaffected");
     }
+
+    @Test
+    void historyMenuPreservesItemNamesContainingPipeDelimiters(@TempDir Path tempDir) {
+        PaperTestHarness.ensureServer();
+        GuiFixture f = new GuiFixture(tempDir);
+        PaperTestHarness.TestPlayer viewer = f.server.registerPlayer(UUID.randomUUID(), "Viewer");
+
+        assertTrue(f.history.record("Excalibur | Tier V | Mythic", "Alex", "$2,500", "pipe-tx-1"));
+        f.gui.openHistory(viewer.player());
+        Inventory inv = viewer.openTopInventory();
+        ItemStack entryItem = inv.getItem(10);
+        assertNotNull(entryItem);
+        assertEquals("#1 Excalibur | Tier V | Mythic", PLAIN.serialize(entryItem.displayName()));
+
+        List<String> loreLines = entryItem.getItemMeta().lore().stream()
+                .map(PLAIN::serialize)
+                .toList();
+        assertTrue(loreLines.contains("Winner: Alex"), "Winner should parse from trailing fields: " + loreLines);
+        assertTrue(loreLines.contains("Final Price: $2,500"), "Final Price should parse from trailing fields: " + loreLines);
+        assertTrue(loreLines.stream().anyMatch(l -> l.startsWith("Ended: ") && l.endsWith("UTC")),
+                "Timestamp should be preserved: " + loreLines);
+    }
 }

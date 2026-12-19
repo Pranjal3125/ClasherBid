@@ -191,8 +191,12 @@ public final class BidCommand implements CommandExecutor, TabCompleter {
             AuctionSnapshot snap = auctions.snapshot();
             if (snap.active() && !snap.isFrozen()) {
                 double nextMin = snap.nextMinimum();
-                long minRounded = (long) Math.ceil(nextMin);
-                suggestions.add(String.valueOf(minRounded));
+                if (Double.isFinite(nextMin) && nextMin <= auctions.maxBidAmount()) {
+                    long minRounded = (long) Math.ceil(nextMin);
+                    if (minRounded <= auctions.maxBidAmount()) {
+                        suggestions.add(String.valueOf(minRounded));
+                    }
+                }
             }
             return suggestions.stream()
                     .filter(s -> s.toLowerCase(Locale.ROOT).startsWith(prefix))

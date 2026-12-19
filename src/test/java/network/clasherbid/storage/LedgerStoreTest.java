@@ -281,4 +281,36 @@ final class LedgerStoreTest {
         assertTrue(reloaded.finalizeClaim(player, List.of(), result.rawStored()));
         assertEquals(0, reloaded.rawPendingDeliveryCount(player));
     }
+
+    @Test
+    void failedSaveAfterPruningRestoresValidTransactionSections(@TempDir Path tempDir) throws IOException {
+        PaperTestHarness.ensureServer();
+        LedgerStore store = new LedgerStore(tempDir.toFile(), Logger.getLogger("LedgerRestorePruneTest"));
+        store.load(new YamlConfiguration());
+
+        UUID player = UUID.randomUUID();
+        // Fill ledger to exact MAX_TRANSACTION_RECORDS so the next insert triggers FIFO pruning.
+        for (int i = 1; i <= LedgerStore.MAX_TRANSACTION_RECORDS; i++) {
+            assertTrue(store.queueRefund(player, 1.0, "r-" + i));
+        }
+        assertEquals(LedgerStore.MAX_TRANSACTION_RECORDS, store.pendingRefund(player), 0.0001);
+
+        // Block ledger.yml with a non-empty directory so the pruning save fails and triggers restoreTransactions().
+        Path ledgerPath = tempDir.resolve("ledger.yml");
+        Files.deleteIfExists(ledgerPath);
+        Files.createDirectory(ledgerPath);
+        Path lockFile = ledgerPath.resolve("lock.txt");
+        Files.writeString(lockFile, "block", StandardCharsets.UTF_8);
+
+        assertFalse(store.queueRefund(player, 1.0, "r-overflow"));
+        assertEquals(LedgerStore.MAX_TRANSACTION_RECORDS, store.pendingRefund(player), 0.0001);
+
+        // Unblock disk and confirm oldest restored transaction "r-1" is still valid & idempotent, AND saves cleanly!
+        Files.deleteIfExists(lockFile);
+        Files.deleteIfExists(ledgerPath);
+        assertTrue(store.queueRefund(player, 1.0, "r-1"),
+                "Restored pruned transaction must remain intact as a valid ConfigurationSection");
+        assertEquals(LedgerStore.MAX_TRANSACTION_RECORDS, store.pendingRefund(player), 0.0001);
+        assertTrue(store.save(), "Restored transaction section must serialize cleanly to YAML");
+    }
 }
