@@ -419,4 +419,29 @@ final class AuctionGuiTest {
         assertTrue(loreLines.stream().anyMatch(l -> l.startsWith("Ended: ") && l.endsWith("UTC")),
                 "Timestamp should be preserved: " + loreLines);
     }
+
+    @Test
+    void historyMenuParsesLegacyThreePartEntriesWithPipeDelimiters(@TempDir Path tempDir) throws Exception {
+        PaperTestHarness.ensureServer();
+        org.bukkit.configuration.file.YamlConfiguration legacyYaml = new org.bukkit.configuration.file.YamlConfiguration();
+        legacyYaml.set("entries", List.of("Excalibur | Tier V | Alex | $2,500"));
+        legacyYaml.save(tempDir.resolve("auction-history.yml").toFile());
+
+        GuiFixture f = new GuiFixture(tempDir);
+        PaperTestHarness.TestPlayer viewer = f.server.registerPlayer(UUID.randomUUID(), "Viewer");
+
+        f.gui.openHistory(viewer.player());
+        Inventory inv = viewer.openTopInventory();
+        ItemStack entryItem = inv.getItem(10);
+        assertNotNull(entryItem);
+        assertEquals("#1 Excalibur | Tier V", PLAIN.serialize(entryItem.displayName()));
+
+        List<String> loreLines = entryItem.getItemMeta().lore().stream()
+                .map(PLAIN::serialize)
+                .toList();
+        assertTrue(loreLines.contains("Winner: Alex"), "Legacy Winner should parse cleanly: " + loreLines);
+        assertTrue(loreLines.contains("Final Price: $2,500"), "Legacy Final Price should parse cleanly: " + loreLines);
+        assertFalse(loreLines.stream().anyMatch(l -> l.startsWith("Ended:")),
+                "Legacy 3-part entry without timestamp must not treat amount as Ended: " + loreLines);
+    }
 }

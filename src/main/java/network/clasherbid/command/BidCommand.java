@@ -15,6 +15,7 @@ import org.bukkit.command.TabCompleter;
 import org.bukkit.entity.Player;
 import org.jetbrains.annotations.NotNull;
 
+import java.math.BigDecimal;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
@@ -191,10 +192,13 @@ public final class BidCommand implements CommandExecutor, TabCompleter {
             AuctionSnapshot snap = auctions.snapshot();
             if (snap.active() && !snap.isFrozen()) {
                 double nextMin = snap.nextMinimum();
-                if (Double.isFinite(nextMin) && nextMin <= auctions.maxBidAmount()) {
-                    long minRounded = (long) Math.ceil(nextMin);
-                    if (minRounded <= auctions.maxBidAmount()) {
-                        suggestions.add(String.valueOf(minRounded));
+                double maxBid = auctions.maxBidAmount();
+                if (Double.isFinite(nextMin) && nextMin > 0.0 && nextMin <= maxBid) {
+                    double ceiled = Math.ceil(nextMin);
+                    if (ceiled <= maxBid && ceiled < (double) Long.MAX_VALUE) {
+                        suggestions.add(String.valueOf((long) ceiled));
+                    } else {
+                        suggestions.add(BigDecimal.valueOf(nextMin).stripTrailingZeros().toPlainString());
                     }
                 }
             }

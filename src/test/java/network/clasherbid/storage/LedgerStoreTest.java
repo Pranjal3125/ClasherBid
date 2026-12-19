@@ -312,5 +312,61 @@ final class LedgerStoreTest {
                 "Restored pruned transaction must remain intact as a valid ConfigurationSection");
         assertEquals(LedgerStore.MAX_TRANSACTION_RECORDS, store.pendingRefund(player), 0.0001);
         assertTrue(store.save(), "Restored transaction section must serialize cleanly to YAML");
+
+        // Confirm exact FIFO order was preserved: next successful insert must prune r-1 (oldest), NOT r-2!
+        assertTrue(store.queueRefund(player, 1.0, "r-after-recovery"));
+        YamlConfiguration afterRecovery = YamlConfiguration.loadConfiguration(ledgerPath.toFile());
+        ConfigurationSection refundTx = afterRecovery.getConfigurationSection("recovery.refund-transactions");
+        assertNotNull(refundTx);
+        assertFalse(refundTx.contains("r-1"), "Oldest restored transaction r-1 must remain at front of FIFO queue");
+        assertTrue(refundTx.contains("r-2"), "Second-oldest transaction r-2 must NOT be prematurely evicted");
+        assertTrue(refundTx.contains("r-after-recovery"));
+    }
+
+    @Test
+    void failedSaveAfterDeliveryPruningRestoresItemStackSectionsAndFifoOrder(@TempDir Path tempDir) throws IOException {
+        PaperTestHarness.ensureServer();
+        UUID player = UUID.randomUUID();
+        ItemStack blade = PaperTestHarness.itemStack(Material.DIAMOND_SWORD, 1);
+
+        // Pre-seed ledger.yml with exact MAX_TRANSACTION_RECORDS delivery transactions to test rollback quickly.
+        YamlConfiguration seed = new YamlConfiguration();
+        for (int i = 1; i <= LedgerStore.MAX_TRANSACTION_RECORDS; i++) {
+            seed.set("recovery.delivery-transactions.d-" + i + ".player", player.toString());
+            seed.set("recovery.delivery-transactions.d-" + i + ".item", blade.clone());
+        }
+        Path ledgerPath = tempDir.resolve("ledger.yml");
+        assertTrue(YamlAtomicStorage.saveAtomically(seed, ledgerPath.toFile(), null, "seed"));
+
+        LedgerStore store = new LedgerStore(tempDir.toFile(), Logger.getLogger("LedgerDeliveryPruneRollbackTest"));
+        store.load(new YamlConfiguration());
+
+        // Block ledger.yml with a non-empty directory so queueDelivery pruning fails and rolls back.
+        Files.deleteIfExists(ledgerPath);
+        Files.createDirectory(ledgerPath);
+        Path lockFile = ledgerPath.resolve("lock.txt");
+        Files.writeString(lockFile, "block", StandardCharsets.UTF_8);
+
+        assertFalse(store.queueDelivery(player, blade, "d-overflow"));
+        assertEquals(0, store.rawPendingDeliveryCount(player));
+
+        // Unblock disk: d-1 must still be idempotent (with its ItemStack intact) and serialize cleanly.
+        Files.deleteIfExists(lockFile);
+        Files.deleteIfExists(ledgerPath);
+        assertTrue(store.queueDelivery(player, blade, "d-1"),
+                "Restored pruned delivery transaction must remain idempotent with intact ItemStack");
+        assertEquals(0, store.rawPendingDeliveryCount(player));
+
+        // Next successful delivery must prune d-1 (oldest) and keep d-2 (exact FIFO order preserved).
+        assertTrue(store.queueDelivery(player, PaperTestHarness.itemStack(Material.EMERALD, 2), "d-after-recovery"));
+        assertEquals(1, store.rawPendingDeliveryCount(player));
+
+        YamlConfiguration saved = YamlConfiguration.loadConfiguration(ledgerPath.toFile());
+        ConfigurationSection delTx = saved.getConfigurationSection("recovery.delivery-transactions");
+        assertNotNull(delTx);
+        assertEquals(LedgerStore.MAX_TRANSACTION_RECORDS, delTx.getKeys(false).size());
+        assertFalse(delTx.contains("d-1"), "Oldest restored delivery transaction d-1 must prune first");
+        assertTrue(delTx.contains("d-2"), "d-2 must remain intact after d-1 prunes");
+        assertTrue(delTx.contains("d-after-recovery"));
     }
 }

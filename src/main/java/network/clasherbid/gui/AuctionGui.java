@@ -38,6 +38,7 @@ import org.bukkit.persistence.PersistentDataType;
 import org.bukkit.plugin.java.JavaPlugin;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -45,6 +46,7 @@ import java.util.OptionalDouble;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.regex.Pattern;
 
 /**
  * Interactive Paper GUI for live bidding, bid confirmation, pending item claims,
@@ -56,6 +58,8 @@ public final class AuctionGui implements Listener {
     private static final int MAIN_SIZE = 45;
     private static final int CONFIRM_SIZE = 27;
     private static final int HISTORY_SIZE = 45;
+    private static final Pattern HISTORY_TIMESTAMP_PATTERN =
+            Pattern.compile("^\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2} UTC$");
 
     private static final Material[] QUICK_MATERIALS = {
             Material.GOLD_INGOT,
@@ -203,21 +207,26 @@ public final class AuctionGui implements Listener {
             int end = Math.min(entries.size(), start + pageSize);
             for (int i = start; i < end; i++) {
                 int slot = HISTORY_SLOTS[i - start];
-                String rawEntry = entries.get(i);
-                String[] parts = rawEntry.split(" \\| ");
+                String rawEntry = Objects.toString(entries.get(i), "");
+                String[] parts = rawEntry.split(" \\| ", -1);
                 String itemPart;
                 String winnerPart;
                 String amountPart;
                 String timePart;
-                if (parts.length >= 4) {
+                if (parts.length >= 4 && HISTORY_TIMESTAMP_PATTERN.matcher(parts[parts.length - 1]).matches()) {
                     timePart = parts[parts.length - 1];
                     amountPart = parts[parts.length - 2];
                     winnerPart = parts[parts.length - 3];
-                    itemPart = String.join(" | ", java.util.Arrays.copyOfRange(parts, 0, parts.length - 3));
+                    itemPart = String.join(" | ", Arrays.copyOfRange(parts, 0, parts.length - 3));
+                } else if (parts.length >= 3) {
+                    timePart = "";
+                    amountPart = parts[parts.length - 1];
+                    winnerPart = parts[parts.length - 2];
+                    itemPart = String.join(" | ", Arrays.copyOfRange(parts, 0, parts.length - 2));
                 } else {
                     itemPart = parts.length > 0 ? parts[0] : rawEntry;
                     winnerPart = parts.length > 1 ? parts[1] : "Unknown";
-                    amountPart = parts.length > 2 ? parts[2] : "-";
+                    amountPart = "-";
                     timePart = "";
                 }
                 List<String> lore = new ArrayList<>();

@@ -137,17 +137,35 @@ public final class LedgerStore {
         int count = 0;
         for (String key : keys) {
             if (count >= excess) break;
-            ConfigurationSection child = section.getConfigurationSection(key);
-            removed.put(key, child != null ? new LinkedHashMap<>(child.getValues(false)) : section.get(key));
+            removed.put(key, snapshotValue(section.get(key)));
             section.set(key, null);
             count++;
         }
         return removed;
     }
 
+    private static Object snapshotValue(Object value) {
+        if (value instanceof ConfigurationSection child) {
+            Map<String, Object> copy = new LinkedHashMap<>();
+            for (Map.Entry<String, Object> entry : child.getValues(false).entrySet()) {
+                copy.put(entry.getKey(), snapshotValue(entry.getValue()));
+            }
+            return copy;
+        }
+        return value;
+    }
+
     private void restoreTransactions(String sectionPath, Map<String, Object> removed) {
         if (removed.isEmpty()) return;
-        for (Map.Entry<String, Object> entry : removed.entrySet()) {
+        Map<String, Object> ordered = new LinkedHashMap<>(removed);
+        ConfigurationSection section = ledger.getConfigurationSection(sectionPath);
+        if (section != null) {
+            for (String key : section.getKeys(false)) {
+                ordered.putIfAbsent(key, snapshotValue(section.get(key)));
+            }
+        }
+        ledger.set(sectionPath, null);
+        for (Map.Entry<String, Object> entry : ordered.entrySet()) {
             String path = sectionPath + "." + entry.getKey();
             if (entry.getValue() instanceof Map<?, ?> map) {
                 ledger.createSection(path, map);

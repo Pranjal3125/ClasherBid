@@ -197,4 +197,41 @@ final class BidCommandTest {
         assertFalse(tab.contains("1050"), "Tab completion must not suggest an unbiddable amount above max-bid-amount");
         assertTrue(tab.containsAll(List.of("claim", "history", "status", "help")));
     }
+
+    @Test
+    void tabCompletionSuggestsExactFractionalNextMinimumAtMaxBidBoundary(@TempDir Path tempDir) {
+        PaperTestHarness.ensureServer();
+        YamlConfiguration cfgYaml = new YamlConfiguration();
+        cfgYaml.set("max-bid-amount", 1000.5);
+        cfgYaml.set("minimum-increment", 0.25);
+        cfgYaml.set("minimum-bid-precision", 0.01);
+        PluginConfig config = new PluginConfig(cfgYaml);
+        TestAuctionSupport.FakeServerBridge server = new TestAuctionSupport.FakeServerBridge();
+        TestAuctionSupport.FakeEconomyGateway economy = new TestAuctionSupport.FakeEconomyGateway();
+        MessageService messages = TestAuctionSupport.messageService(tempDir, config, server);
+        AuctionManager auctions = new AuctionManager(
+                config, messages, economy, server,
+                new AuctionStateStore(tempDir.toFile(), LOGGER),
+                new LedgerStore(tempDir.toFile(), LOGGER),
+                new HistoryStore(tempDir.toFile(), LOGGER)
+        );
+        auctions.load(null);
+        AuctionGui gui = new AuctionGui(server, economy, config, messages, auctions, TestAuctionSupport.guiKeys());
+        BidCommand cmd = new BidCommand(economy, messages, auctions, gui);
+        Command bukkitCmd = PaperTestHarness.command("bid");
+
+        PaperTestHarness.TestPlayer seller = server.registerPlayer(UUID.randomUUID(), "Seller");
+        PaperTestHarness.TestPlayer bidder = server.registerPlayer(UUID.randomUUID(), "Bidder");
+        PaperTestHarness.TestPlayer viewer = server.registerPlayer(UUID.randomUUID(), "Viewer");
+        economy.setBalance(bidder.uuid(), 5000.0);
+
+        assertTrue(auctions.start(seller.player(), PaperTestHarness.itemStack(Material.DIAMOND, 1), 100.0, 120L));
+        assertTrue(auctions.completeStart());
+        assertTrue(auctions.placeBid(bidder.player(), 1000.25).accepted());
+
+        // nextMinimum is 1000.5 == max-bid-amount (1000.5); ceil(1000.5)=1001 would exceed max, so suggest exact "1000.5"
+        List<String> tab = cmd.onTabComplete(viewer.player(), bukkitCmd, "bid", new String[]{""});
+        assertTrue(tab.contains("1000.5"), "Expected exact fractional boundary bid 1000.5 in tab completion: " + tab);
+        assertFalse(tab.contains("1001"));
+    }
 }
